@@ -1,3 +1,5 @@
+import { normalizeScholarshipImage } from "./scholarship-image.mjs";
+
 function sortObjectKeys(value) {
     if (Array.isArray(value)) {
         return value.map(sortObjectKeys);
@@ -15,6 +17,17 @@ function sortObjectKeys(value) {
     return value;
 }
 
+function normalizeImage(scholarship) {
+    if (!Object.prototype.hasOwnProperty.call(scholarship, "image")) {
+        return scholarship;
+    }
+
+    return {
+        ...scholarship,
+        image: normalizeScholarshipImage(scholarship.image, scholarship.link),
+    };
+}
+
 function scholarshipLink(scholarship) {
     if (typeof scholarship?.link !== "string" || scholarship.link.trim() === "") {
         throw new Error("Chaque bourse doit avoir un lien pour être comparée.");
@@ -28,11 +41,13 @@ export function createScholarshipSnapshot(current, previous) {
         throw new Error("Les instantanés de bourses doivent être des tableaux.");
     }
 
+    const normalizedPrevious = previous.map(normalizeImage);
+    const normalizedCurrent = current.map(normalizeImage);
     const previousByLink = new Map(
-        previous.map((scholarship) => [scholarshipLink(scholarship), scholarship])
+        normalizedPrevious.map((scholarship) => [scholarshipLink(scholarship), scholarship])
     );
     const currentLinks = new Set();
-    const snapshot = current.map((scholarship) => {
+    const snapshot = normalizedCurrent.map((scholarship) => {
         const link = scholarshipLink(scholarship);
         currentLinks.add(link);
 
@@ -51,7 +66,7 @@ export function createScholarshipSnapshot(current, previous) {
         return merged;
     });
 
-    for (const scholarship of previous) {
+    for (const scholarship of normalizedPrevious) {
         if (!currentLinks.has(scholarshipLink(scholarship))) {
             snapshot.push(scholarship);
         }

@@ -3,6 +3,7 @@ import { BASE_URL, SELECTORS, CARD_DATA } from "../sources/selector.mjs";
 import { saveToJson } from "../exporter.mjs";
 import { ajoutScholyHubScholarships } from "../sources/scholyhub.mjs";
 import { createScholarshipSnapshot, findNewOrChangedScholarships } from "../scholarship-delta.mjs";
+import { selectScholarshipImage } from "../scholarship-image.mjs";
 import fs from "fs-extra";
 
 async function main(){
@@ -23,8 +24,8 @@ async function main(){
                     timeout: 15000,
                 });
             } catch (error){
-                console.log(`Aucune carte trouvée sur ${request.url}`);
-                return;
+                console.error(`Aucune carte trouvée sur ${request.url} | titre: ${await page.title()}`);
+                throw error;
             }
             
 
@@ -57,7 +58,21 @@ async function main(){
                     const deadline_days = deadlineDays ? parseInt(deadlineDays, 10) : null;
 
                     const imgEl = card.querySelector(selectors.cardImage);
-                    const image = imgEl?.getAttribute("src") || null;
+                    const srcsetCandidates = (srcset) => srcset
+                        ? srcset.split(",").map((candidate) => candidate.trim().split(/\s+/)[0])
+                        : [];
+                    const pictureSources = Array.from(imgEl?.closest("picture")?.querySelectorAll("source") || [])
+                        .flatMap((source) => srcsetCandidates(source.getAttribute("srcset")));
+                    const imageCandidates = imgEl ? [
+                        imgEl.getAttribute("data-src"),
+                        imgEl.getAttribute("data-lazy-src"),
+                        imgEl.getAttribute("data-original"),
+                        ...srcsetCandidates(imgEl.getAttribute("data-srcset")),
+                        ...srcsetCandidates(imgEl.getAttribute("srcset")),
+                        ...pictureSources,
+                        imgEl.currentSrc,
+                        imgEl.getAttribute("src"),
+                    ].filter(Boolean) : [];
 
                     const badgeEl = card.querySelector(selectors.fundedBadge);
                     const funding_type = badgeEl ? clean(badgeEl.textContent) : null;
@@ -78,7 +93,7 @@ async function main(){
                         benefits: null,
                         requirements: null,
                         required_documents: null,
-                        image,
+                        imageCandidates,
                         link,
                         summary,
                         apply_link: null,
@@ -91,9 +106,15 @@ async function main(){
             }, { selectors: SELECTORS, cardData: CARD_DATA, baseUrl: BASE_URL });
 
             newScholarships.forEach((s) => {
-                if (!seenLinks.has(s.link)){
-                    seenLinks.add(s.link);
-                    allScholarships.push(s);
+                const { imageCandidates, ...scholarship } = s;
+                scholarship.image = selectScholarshipImage(imageCandidates, request.url);
+                if (!scholarship.image) {
+                    console.warn(`Aucune image spécifique trouvée: ${scholarship.title} (${scholarship.link})`);
+                }
+
+                if (!seenLinks.has(scholarship.link)){
+                    seenLinks.add(scholarship.link);
+                    allScholarships.push(scholarship);
                 }
             });
             
@@ -116,8 +137,8 @@ async function main(){
     if (!Array.isArray(previousData)) {
         throw new Error(`L'instantané précédent est invalide: ${statePath}`);
     }
-    if (allScholarships.length === 0 && previousData.length > 0) {
-        throw new Error("Aucune bourse n'a été collectée; l'instantané précédent est conservé.");
+    if (allScholarships.length === 0) {
+        throw new Error("Aucune bourse n'a été collectée; aucune donnée ne sera publiée.");
     }
 
     console.log(`Ajout des données`);

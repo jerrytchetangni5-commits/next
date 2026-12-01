@@ -1,6 +1,11 @@
 import { createCrawler } from "../crawler.mjs";
 import { SELECTORS } from "./selector.mjs";
 import { DOMAIN_KEYWORDS } from "../config/keywords.mjs";
+import {
+    fetchOfficialScholarshipImage,
+    normalizeScholarshipImage,
+    selectScholarshipImage,
+} from "../scholarship-image.mjs";
 
 export async function ajoutScholyHubScholarships(scholarships){
     console.log(`Ajout de ${scholarships.length} bourses`);
@@ -29,8 +34,11 @@ export async function ajoutScholyHubScholarships(scholarships){
                 });
             } catch (error) {
                 console.log(`Contenu introuvable ${request.url}`);
-                //on garde les données de la carte
-                results.push(scholarship);
+                const image = normalizeScholarshipImage(scholarship.image, request.url);
+                if (!image) {
+                    console.warn(`Aucune image spécifique trouvée: ${scholarship.title} (${request.url})`);
+                }
+                results.push({ ...scholarship, image });
                 return;
             }
 
@@ -129,6 +137,32 @@ export async function ajoutScholyHubScholarships(scholarships){
 
                 const apply_link = document.querySelector(selectors.applyButton)?.href ?? null;
                 const official_website = document.querySelector(selectors.officialWebsiteButton)?.href ?? null;
+                const getImageCandidates = (img) => {
+                    const getSrcsetCandidates = (srcset) => srcset
+                        ? srcset.split(",").map((candidate) => candidate.trim().split(/\s+/)[0])
+                        : [];
+                    const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || [])
+                        .flatMap((source) => getSrcsetCandidates(source.getAttribute("srcset")));
+
+                    return [
+                        img.getAttribute("data-src"),
+                        img.getAttribute("data-lazy-src"),
+                        img.getAttribute("data-original"),
+                        ...getSrcsetCandidates(img.getAttribute("data-srcset")),
+                        ...getSrcsetCandidates(img.getAttribute("srcset")),
+                        ...pictureSources,
+                        img.currentSrc,
+                        img.getAttribute("src"),
+                    ].filter(Boolean);
+                };
+                const imageCandidates = [
+                    document.querySelector('meta[property="og:image"]')?.getAttribute("content"),
+                    document.querySelector('meta[property="og:image:secure_url"]')?.getAttribute("content"),
+                    document.querySelector('meta[name="twitter:image"]')?.getAttribute("content"),
+                    document.querySelector('link[rel="image_src"]')?.getAttribute("href"),
+                    ...Array.from(document.querySelectorAll(`${selectors.mainContent} img`))
+                        .flatMap(getImageCandidates),
+                ].filter(Boolean);
 
                 return{
                     title,
@@ -144,12 +178,34 @@ export async function ajoutScholyHubScholarships(scholarships){
                     deadline,
                     apply_link,
                     official_website,
+                    imageCandidates,
                 };
             }, {selectors: SELECTORS, domainKeywords: DOMAIN_KEYWORDS});
+
+            let image = selectScholarshipImage(
+                [...detailData.imageCandidates, scholarship.image],
+                request.url
+            );
+            if (!image && detailData.apply_link && detailData.official_website) {
+                try {
+                    image = await fetchOfficialScholarshipImage(
+                        detailData.apply_link,
+                        detailData.official_website
+                    );
+                } catch (error) {
+                    console.warn(
+                        `Impossible de récupérer l'image officielle pour ${scholarship.title}: ${error.message}`
+                    );
+                }
+            }
+            if (!image) {
+                console.warn(`Aucune image spécifique trouvée: ${scholarship.title} (${request.url})`);
+            }
 
             //construction de l'object final
             const added = {
                 ...scholarship,
+                image,
                 level: detailData.level || scholarship.level,    
                 country: detailData.country || scholarship.country,
                 funding_type: detailData.funding_type || scholarship.funding_type,
