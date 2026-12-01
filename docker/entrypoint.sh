@@ -3,22 +3,19 @@ set -e
 
 php artisan config:clear
 
-# attendre PostgreSQL
+if [ -z "${DB_URL:-}" ]; then
+    until pg_isready \
+        -h "${DB_HOST:-db}" \
+        -p "${DB_PORT:-5432}" \
+        -U "${DB_USERNAME:-next_user}" \
+        -d "${DB_DATABASE:-next_prod}"
+    do
+        echo "Waiting for PostgreSQL..."
+        sleep 2
+    done
 
-php artisan migrate --force
-
-# seeders
-
-php artisan config:cache
-php artisan route:cache
-
-until pg_isready -h db -p 5432 -U next_user -d next_prod
-do
-    echo "Waiting for PostgreSQL..."
-    sleep 2
-done
-
-echo "PostgreSQL is ready."
+    echo "PostgreSQL is ready."
+fi
 
 php artisan migrate --force
 
