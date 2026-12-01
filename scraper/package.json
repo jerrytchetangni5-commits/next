@@ -5,7 +5,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "scrape:hub": "node src/scripts/scrape-scholarships.mjs",
     "scrape:ads": "node src/scripts/scrape-scholarshipsads.mjs"
   },

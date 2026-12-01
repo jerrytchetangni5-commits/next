@@ -2,12 +2,18 @@ name: Scrape scholarships
 
 on:
   schedule:
-    - cron: '0 0 */2 * *'
+    - cron: '0 2 * * 5'
   workflow_dispatch:
 
 jobs:
   scrape-scholyhub:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: scrape-scholyhub-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -15,9 +21,67 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Restore previous ScholyHub snapshot
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = context.ref.replace(/^refs\/heads\//, '');
+            const runs = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'scrape.yml',
+              branch,
+              status: 'completed',
+              per_page: 100,
+            });
+            let snapshot;
+
+            for (const run of runs.data.workflow_runs) {
+              if (run.id === context.runId || run.conclusion !== 'success') continue;
+
+              const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: run.id,
+                per_page: 100,
+              });
+              snapshot = artifacts.data.artifacts.find(
+                artifact => artifact.name === 'scholyhub-state'
+              );
+              if (snapshot) break;
+            }
+
+            if (!snapshot) {
+              core.info('No prior successful snapshot; starting the baseline.');
+              return;
+            }
+            if (snapshot.expired) {
+              throw new Error('The previous ScholyHub snapshot artifact has expired.');
+            }
+
+            const download = await github.rest.actions.downloadArtifact({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              artifact_id: snapshot.id,
+              archive_format: 'zip',
+            });
+            const fs = require('fs');
+            fs.mkdirSync('scraper/storage', { recursive: true });
+            fs.writeFileSync(
+              'scraper/storage/previous-scholyhub-state.zip',
+              Buffer.from(download.data)
+            );
+
+      - name: Extract previous snapshot
+        run: |
+          if [ -f scraper/storage/previous-scholyhub-state.zip ]; then
+            unzip -o scraper/storage/previous-scholyhub-state.zip -d scraper/storage
+            rm scraper/storage/previous-scholyhub-state.zip
+          fi
+
       - name: Install dependencies
         working-directory: scraper
-        run: npm install
+        run: npm ci
 
       - name: Install Playwright browsers
         working-directory: scraper
@@ -27,19 +91,19 @@ jobs:
         working-directory: scraper
         run: npm run scrape:hub
 
-      - name: Check scraped file
-        working-directory: scraper
-        run: |
-          ls -lh storage/scholarships.json
-          wc -c storage/scholarships.json
-
       - name: Send ScholyHub data to backend
-        working-directory: scraper
         run: |
-          node -e "
+          node - <<'NODE'
           const fs = require('fs');
-          const data = JSON.parse(fs.readFileSync('storage/scholarships.json', 'utf-8'));
-          console.log('Sending', data.length, 'scholarships from ScholyHub');
+          const data = JSON.parse(fs.readFileSync('scraper/storage/scholarships.json', 'utf8'));
+          if (!Array.isArray(data)) throw new Error('Scraper output must be an array.');
+          if (data.length === 0) {
+            console.log('No new or modified ScholyHub scholarships to send.');
+            process.exit(0);
+          }
+          if (!process.env.CRON_SECRET) throw new Error('CRON_SECRET is not configured.');
+
+          console.log(`Sending ${data.length} new or modified ScholyHub scholarships`);
           fetch('https://next-cnb4.onrender.com/api/cron/sync-scholarships', {
             method: 'POST',
             headers: {
@@ -48,15 +112,26 @@ jobs:
               'X-Cron-Secret': process.env.CRON_SECRET
             },
             body: JSON.stringify({ scholarships: data })
-          }).then(async r => {
+          }).then(async (r) => {
             const text = await r.text();
             console.log('Status:', r.status);
             console.log('Response:', text.substring(0, 500));
-            if (!r.ok) process.exit(1);
-          }).catch(e => { console.error(e); process.exit(1); });
-          "
+            if (!r.ok) throw new Error(`Backend returned HTTP ${r.status}`);
+          }).catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+
+      - name: Save ScholyHub snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: scholyhub-state
+          path: scraper/storage/scholyhub-state.json
+          if-no-files-found: error
+          retention-days: 90
 
   scrape-scholarshipsads:
     if: false
