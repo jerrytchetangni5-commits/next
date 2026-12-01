@@ -52,9 +52,12 @@ class ScholarshipImporter
 
                 $prepared = $this->prepareData($item);
 
-                $exists = Scholarship::where('title', $prepared['title'])->exists();
+                $existingByLink = Scholarship::where('link', $prepared['link'])->exists();
+                $duplicateTitle = Scholarship::where('title', $prepared['title'])
+                    ->where('link', '!=', $prepared['link'])
+                    ->exists();
 
-                if ($exists) {
+                if (!$existingByLink && $duplicateTitle) {
                     $stats['duplicates']++;
                     continue; // On saute cette bourse, elle est déjà en base
                 }

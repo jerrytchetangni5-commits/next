@@ -2,6 +2,8 @@ import { createCrawler } from "../crawler.mjs";
 import { BASE_URL, SELECTORS, CARD_DATA } from "../sources/selector.mjs";
 import { saveToJson } from "../exporter.mjs";
 import { ajoutScholyHubScholarships } from "../sources/scholyhub.mjs";
+import { createScholarshipSnapshot, findNewOrChangedScholarships } from "../scholarship-delta.mjs";
+import fs from "fs-extra";
 
 async function main(){
     console.log("Collecte des bourses");
@@ -107,14 +109,33 @@ async function main(){
     await crawler.run([`${BASE_URL}/scholarships/`]);
     console.log(`${allScholarships.length} bourses brutes collectées`);
 
+    const statePath = "storage/scholyhub-state.json";
+    const previousData = await fs.pathExists(statePath)
+        ? await fs.readJson(statePath)
+        : [];
+    if (!Array.isArray(previousData)) {
+        throw new Error(`L'instantané précédent est invalide: ${statePath}`);
+    }
+    if (allScholarships.length === 0 && previousData.length > 0) {
+        throw new Error("Aucune bourse n'a été collectée; l'instantané précédent est conservé.");
+    }
+
     console.log(`Ajout des données`);
     const enrichedData = await ajoutScholyHubScholarships(allScholarships);
     console.log(`${enrichedData.length} bourse enrichies`);
 
-    const finalPath = "storage/scholarships.json";
-    await saveToJson(finalPath, enrichedData);
-    console.log(`${enrichedData.length} bourses sauvegardés dans storage/scholarships.json`);
+    const snapshot = createScholarshipSnapshot(enrichedData, previousData);
+    const changedData = findNewOrChangedScholarships(snapshot, previousData);
+
+    await saveToJson(statePath, snapshot);
+    await saveToJson("storage/scholarships.json", changedData);
+    console.log(`${changedData.length} bourses nouvelles ou modifiées`);
+    console.log(`${snapshot.length} bourses enregistrées dans ${statePath}`);
+    console.log(`${changedData.length} bourses sauvegardées dans storage/scholarships.json`);
     console.log("Scraping des bourses terminé.");
 }
 
-main().catch(console.error);
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
