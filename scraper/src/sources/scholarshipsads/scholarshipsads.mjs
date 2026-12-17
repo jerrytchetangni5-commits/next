@@ -1,258 +1,248 @@
-import { createCrawler } from "../../crawler.mjs";
-import { SELECTORS, BASE_URL } from "./selector.mjs";
+/**
+ * Scraping ScholarshipsAds via les endpoints publics pour agents.
+ *
+ * On n'essaie pas de passer Cloudflare : le site expose lui-même
+ *  - /llms-full.txt  : la liste complète des bourses en une requête ;
+ *  - /<slug>.md      : chaque fiche en Markdown (Key facts, Benefits, Eligibility…).
+ * Ces URL répondent 200 sans challenge, contrairement à /latest-scholarships?page=N.
+ */
+
+import { fetchText, absoluteUrl } from "../../http.mjs";
+
+import { cleanText } from "../../utils.mjs";
+import { BASE_URL, ENDPOINTS, MD_SECTIONS } from "./selector.mjs";
+import {
+    splitMarkdown,
+    sectionLines,
+    linesToText,
+    parseKeyFacts,
+    proseLines,
+    stripMarkdown,
+    truncateSentence,
+} from "./markdown.mjs";
+
+const DELAY_MS = Number(process.env.ADS_DELAY_MS ?? 1000);
+
+/* ------------------------------------------------------------------ */
+/* 1. Liste complète : /llms-full.txt                                  */
+/* ------------------------------------------------------------------ */
+
+const LLMS_LINE = /^\s*-\s*\[(?<title>.+?)]\((?<url>https?:\/\/[^)]+)\)\s*(?:-\s*(?<rest>.*))?$/;
+
+function parseFactLine(rest) {
+    const facts = {};
+    if (!rest) return facts;
+
+    for (const chunk of rest.split(";")) {
+        const segment = chunk.trim();
+        if (!segment) continue;
+        const withColon = /^(host|level|country|deadline|funding)\s*:\s*(.+)$/i.exec(segment);
+        if (withColon) {
+            facts[withColon[1].toLowerCase()] = stripMarkdown(withColon[2]);
+            continue;
+        }
+        const deadline = /^deadline\s+(.+)$/i.exec(segment);
+        if (deadline) facts.deadline = stripMarkdown(deadline[1]);
+    }
+
+    return facts;
+}
+
+export function parseLlmsFull(text, baseUrl = BASE_URL) {
+    const scholarships = [];
+    const seen = new Set();
+
+    for (const line of text.split(/\r?\n/)) {
+        const match = LLMS_LINE.exec(line);
+        if (!match?.groups) continue;
+
+        const link = absoluteUrl(match.groups.url, baseUrl);
+        if (!link || seen.has(link)) continue;
+        seen.add(link);
+
+        const facts = parseFactLine(match.groups.rest);
+
+        scholarships.push({
+            title: stripMarkdown(match.groups.title),
+            country: facts.country ?? null,
+            university: facts.host ?? null,
+            domain: null,
+            level: facts.level ?? null,
+            deadline: facts.deadline ?? null,
+            description: null,
+            details: null,
+            funding_type: facts.funding ?? null,
+            benefits: null,
+            requirements: null,
+            required_documents: null,
+            image: null,
+            link,
+            summary: null,
+            apply_link: null,
+            official_website: null,
+            source: "ScholarshipsAds",
+        });
+    }
+
+    return scholarships;
+}
+
+/** Scrape le listing (une seule requête vers /llms-full.txt). */
+export async function scrapeScholarshipsAds() {
+    console.log(`Lecture de ${ENDPOINTS.allScholarships}`);
+    const text = await fetchText(ENDPOINTS.allScholarships, { minDelayMs: DELAY_MS });
+
+    const scholarships = parseLlmsFull(text);
+    if (scholarships.length === 0) {
+        throw new Error("Le fichier llms-full.txt ne contient aucune bourse exploitable.");
+    }
+
+    console.log(`${scholarships.length} bourses ScholarshipsAds listées`);
+    return scholarships;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Détail : /<slug>.md                                              */
+/* ------------------------------------------------------------------ */
 
 /**
- * Scrape les cartes de bourses depuis la page de listing
+ * Le champ « Funding » des fiches .md est parfois très descriptif
+ * (« Paid role; salary and benefits set by host nonprofit… »).
+ * On le ramène aux trois valeurs utilisées par l'application.
  */
-export async function scrapeScholarshipsAds() {
-    console.log("Scraping ScholarshipsAds (Listing)...");
+export function normalizeFunding(...values) {
+    const normalize = (value) => {
+        const lower = (value ?? "").toLowerCase();
+        if (/fully[- ]funded|full funding|full scholarship/.test(lower)) return "Fully Funded";
+        if (/full tuition/.test(lower)) return "Full Tuition Fee";
+        if (/partial|partly|part of the costs/.test(lower)) return "Partial Funding";
+        if (/not stated|not specified|unknown/.test(lower)) return "Not stated";
+        return null;
+    };
 
-    const allScholarships = [];
-    const seenLinks = new Set();
+    for (const value of values) {
+        const result = normalize(value);
+        if (result) return result;
+    }
 
-    const crawler = createCrawler(
-        async ({ request, page, enqueueLinks }) => {
-            console.log(`Page: ${request.url}`);
+    // Aucune catégorie reconnue (ex. « Paid role; salary… ») : on garde le texte court.
+    const descriptive = values.find((value) => typeof value === "string" && value.trim() !== "");
+    return descriptive ? truncateSentence(descriptive, 120) : null;
+}
 
-            try {
-                await page.waitForSelector(SELECTORS.card, { timeout: 15000 });
-            } catch (error) {
-                console.log(`Aucune carte trouvee sur ${request.url}`);
-                return;
-            }
+/** Le site n'expose pas d'image : on dérive un favicon du site officiel (comme l'ancien scraper). */
+function faviconFor(url) {
+    if (!url) return null;
+    try {
+        const host = new URL(url).hostname;
+        return `https://www.google.com/s2/favicons?domain=${host}&sz=128`;
+    } catch {
+        return null;
+    }
+}
 
-            const newScholarships = await page.evaluate(({ selectors, baseUrl }) => {
-                const clean = (t) => t?.trim().replace(/\s+/g, " ") || null;
-                const cards = document.querySelectorAll(selectors.card);
-                if (cards.length === 0) return [];
+export function markdownUrl(link) {
+    return link.endsWith(ENDPOINTS.markdownSuffix) ? link : `${link}${ENDPOINTS.markdownSuffix}`;
+}
 
-                // Fonction utilitaire pour extraire le texte d'un <li> contenant une icône
-                const getListItemText = (iconSelector) => {
-                    const icon = document.querySelector(iconSelector);
-                    if (!icon || !icon.parentElement) return null;
-                    const li = icon.closest('li');
-                    if (!li) return clean(icon.parentElement.textContent); // Fallback
-                    const fullText = li.textContent || '';
-                    const iconText = icon.textContent || '';
-                    return clean(fullText.replace(iconText, '')) || null;
-                };
+export function parseScholarshipMarkdown(markdown) {
+    const { title, intro, sections } = splitMarkdown(markdown);
+    const keyFactLines = sectionLines(sections, MD_SECTIONS.keyFacts);
+    const facts = parseKeyFacts(keyFactLines);
 
-                const results = [];
-                cards.forEach((card) => {
-                    const linkEl = card.querySelector(selectors.cardLink);
-                    const href = linkEl?.getAttribute("href");
-                    if (!href) return;
-                    const link = href.startsWith("http") ? href : baseUrl + href;
+    // L'introduction suit la liste des faits clés, dans la même section.
+    const introText = linesToText([...intro, ...proseLines(keyFactLines)]);
+    const subjects = facts.subjects
+        ? facts.subjects.split(/,\s*/).map((value) => cleanText(value)).filter(Boolean)
+        : [];
 
-                    const titleEl = card.querySelector(selectors.cardTitle);
-                    const title = titleEl ? clean(titleEl.textContent) : null;
-
-                    // Utilisation de la fonction utilitaire pour les champs avec icônes
-                    const country = getListItemText(selectors.countryBadge);
-                    const university = getListItemText(selectors.university);
-                    const domain = getListItemText(selectors.domain);
-                    const level = getListItemText(selectors.level);
-                    const deadline = getListItemText(selectors.deadline);
-                    const funding_type = getListItemText(selectors.fundingType);
-
-                    const imgEl = card.querySelector(selectors.cardImage);
-                    let image = null;
-                    if (imgEl) {
-                        const style = imgEl.getAttribute('style') || '';
-                        const match = style.match(/url\(['"]?(.*?)['"]?\)/);
-                        if (match) image = match[1];
-                    }
-
-                    const excerptEl = card.querySelector(selectors.cardExcerpt);
-                    const summary = excerptEl ? clean(excerptEl.textContent) : null;
-
-                    results.push({
-                        title, country, university, domain, level, deadline,
-                        description: null, details: null, funding_type,
-                        benefits: null, requirements: null, required_documents: null,
-                        image, link, summary, apply_link: null, official_website: null,
-                        source: "ScholarshipsAds",
-                    });
-                });
-                return results;
-            }, { selectors: SELECTORS, baseUrl: BASE_URL });
-
-            newScholarships.forEach((s) => {
-                if (!seenLinks.has(s.link)) {
-                    seenLinks.add(s.link);
-                    allScholarships.push(s);
-                }
-            });
-
-            console.log(`${allScholarships.length} bourses ScholarshipsAds collectees sur cette page`);
-            await enqueueLinks({ selector: SELECTORS.nextPage });
-        }
-    );
-
-    await crawler.run([`${BASE_URL}/latest-scholarships`]);
-    console.log(`${allScholarships.length} bourses ScholarshipsAds collectees au total`);
-    return allScholarships;
+    return {
+        title,
+        description: truncateSentence(introText, 300),
+        details: introText,
+        benefits: linesToText(sectionLines(sections, MD_SECTIONS.benefits)),
+        requirements: linesToText(sectionLines(sections, MD_SECTIONS.eligibility)),
+        required_documents: linesToText(sectionLines(sections, MD_SECTIONS.documents)),
+        how_to_apply: linesToText(sectionLines(sections, MD_SECTIONS.howToApply)),
+        selection: linesToText(sectionLines(sections, MD_SECTIONS.selection)),
+        level: facts.level ?? null,
+        country: facts.country ?? null,
+        funding_type: normalizeFunding(facts.funding),
+        deadline: facts.deadline ?? null,
+        university: facts.host ?? null,
+        subjects: subjects.length ? subjects : null,
+        domain: subjects.length ? subjects[0] : null,
+        apply_link: facts["official application page"]
+            ? absoluteUrl(facts["official application page"], BASE_URL)
+            : null,
+        official_website: facts["official application page"]
+            ? absoluteUrl(facts["official application page"], BASE_URL)
+            : null,
+    };
 }
 
 /**
- * Enrichit les bourses avec les donnees des pages de detail
+ * Enrichit chaque bourse avec sa fiche Markdown.
+ * Signature conservée : (scholarships) => scholarships enrichies.
  */
 export async function enrichScholarshipsAds(scholarships) {
-    console.log(`Enrichissement ScholarshipsAds (Details)...`);
+    console.log(`Enrichissement de ${scholarships.length} bourses ScholarshipsAds…`);
 
-    const scholarshipsMap = new Map(scholarships.map((s) => [s.link, s]));
     const results = [];
+    const failures = [];
 
-    const crawler = createCrawler(
-        async ({ request, page }) => {
-            const scholarship = scholarshipsMap.get(request.url);
-            if (!scholarship) {
-                console.log(`Bourse introuvable pour ${request.url}`);
-                return;
-            }
-            console.log(`Enrichissement: ${scholarship.title || "Bourse"}`);
+    for (const [index, scholarship] of scholarships.entries()) {
+        const position = `${index + 1}/${scholarships.length}`;
+        try {
+            const markdown = await fetchText(markdownUrl(scholarship.link), {
+                minDelayMs: DELAY_MS,
+                headers: { Accept: "text/markdown, text/plain, */*" },
+                referer: ENDPOINTS.llms,
+            });
+            const detail = parseScholarshipMarkdown(markdown);
 
-            try {
-                await page.waitForSelector(SELECTORS.mainContent, { timeout: 15000 });
-            } catch (error) {
-                console.log(`Contenu introuvable ${request.url}`);
-                results.push(scholarship);
-                return;
-            }
-
-            const detailData = await page.evaluate(({ selectors }) => {
-                const clean = (t) => t?.trim().replace(/\s+/g, " ") || null;
-
-                // Fonction utilitaire pour extraire le texte à côté des icônes
-                const getListItemText = (iconSelector) => {
-                    const icon = document.querySelector(iconSelector);
-                    if (!icon || !icon.parentElement) return null;
-                    const li = icon.closest('li');
-                    if (!li) return clean(icon.parentElement.textContent);
-                    const fullText = li.textContent || '';
-                    const iconText = icon.textContent || '';
-                    return clean(fullText.replace(iconText, '')) || null;
-                };
-
-                const descEl = document.querySelector(selectors.description);
-                let description = descEl ? clean(descEl.textContent) : null;
-
-                const detailsEl = document.querySelector(selectors.details);
-                let details = detailsEl ? clean(detailsEl.textContent) : null;
-
-                //NETTOYAGE DES PUBLICITÉS DANS LE TEXTE
-                if (details) {
-                    details = details.replace(/\(adsbygoogle\s*=\s*window\.adsbygoogle\s*\|\|\s*\[\]\)\.push\(\{\}\);/g, '').trim();
-                    details = details.replace(/\s{2,}/g, ' '); // Nettoie les doubles espaces
-
-                    if (!description && details) {
-                        // On prend tout le texte jusqu'au premier point (ou 200 caractères max)
-                        const firstSentenceMatch = details.match(/^([^\.]{1,200})\./);
-                        description = firstSentenceMatch ? clean(firstSentenceMatch[1] + '.') : clean(details.substring(0, 200) + '...');
-                    }
-                }
-                if (description) {
-                    description = description.replace(/\(adsbygoogle\s*=\s*window\.adsbygoogle\s*\|\|\s*\[\]\)\.push\(\{\}\);/g, '').trim();
-                }
-
-                const listContainers = document.querySelectorAll('.entry-content ul');
-                let benefits = null;
-                let requirements = null;
-                let requiredDocuments = null;
-
-                listContainers.forEach((list, index) => {
-                    const items = Array.from(list.querySelectorAll('li'))
-                        .map((li) => clean(li.textContent))
-                        .filter(Boolean);
-
-                    if (items.length === 0) return;
-
-                    let prevHeading = null;
-                    let prev = list.previousElementSibling;
-                    while (prev) {
-                        if (prev.tagName === 'H3') {
-                            prevHeading = clean(prev.textContent);
-                            break;
-                        }
-                        prev = prev.previousElementSibling;
-                    }
-
-                    const headingText = prevHeading ? prevHeading.toLowerCase() : '';
-
-                    if (headingText.includes('avantage') || headingText.includes('benefit')) {
-                        benefits = items.join(' | ');
-                    } else if (headingText.includes('admissibilite') || headingText.includes('eligibility') || headingText.includes('criteres')) {
-                        requirements = items.join(' | ');
-                    } else if (headingText.includes('document') || headingText.includes('procedure') || headingText.includes('application')) {
-                        requiredDocuments = items.join(' | ');
-                    } else if (index === 0) {
-                        benefits = items.join(' | ');
-                    } else if (index === 1) {
-                        requirements = items.join(' | ');
-                    } else if (index === 2) {
-                        requiredDocuments = items.join(' | ');
-                    }
-                });
-
-                const title = clean(document.querySelector(selectors.pageTitle)?.textContent);
-
-                //EXTRACTION DIRECTE (Plus de devinette pour le domaine)
-                const domain = getListItemText(selectors.domain);
-                const university = getListItemText(selectors.university);
-                const level = getListItemText(selectors.level);
-                const country = getListItemText(selectors.countryBadge);
-                const funding_type = getListItemText(selectors.fundingType);
-                const deadline = getListItemText(selectors.deadline);
-
-                const applyLink = document.querySelector(selectors.applyButton)?.href ?? null;
-                const officialWebsite = document.querySelector(selectors.officialWebsiteButton)?.href ?? null;
-
-                return {
-                    title,
-                    description,
-                    details,
-                    benefits,
-                    requirements,
-                    required_documents: requiredDocuments,
-                    domain,
-                    university,
-                    level,
-                    country,
-                    funding_type,
-                    deadline,
-                    apply_link: applyLink,
-                    official_website: officialWebsite,
-                };
-            }, { selectors: SELECTORS });
-
-            //CORRECTION : On vérifie request.url ICI (dans Node.js), pas dans page.evaluate
-            const finalApplyLink = detailData.apply_link && detailData.apply_link !== request.url ? detailData.apply_link : null;
-
-            const added = {
+            results.push({
                 ...scholarship,
-                title: detailData.title || scholarship.title,
-                level: detailData.level || scholarship.level,
-                country: detailData.country || scholarship.country,
-                funding_type: detailData.funding_type || scholarship.funding_type,
-                domain: detailData.domain || scholarship.domain,
-                university: detailData.university || scholarship.university,
-                description: detailData.description || scholarship.summary,
-                details: detailData.details || scholarship.details,
-                benefits: detailData.benefits || scholarship.benefits,
-                requirements: detailData.requirements || scholarship.requirements,
-                required_documents: detailData.required_documents || scholarship.required_documents,
-                deadline: detailData.deadline || scholarship.deadline,
-                apply_link: finalApplyLink || scholarship.apply_link || null,
-                official_website: detailData.official_website || scholarship.official_website || null,
-            };
+                title: detail.title || scholarship.title,
+                country: detail.country || scholarship.country,
+                university: detail.university || scholarship.university,
+                domain: detail.domain || scholarship.domain,
+                subjects: detail.subjects ?? null,
+                level: detail.level || scholarship.level,
+                deadline: detail.deadline || scholarship.deadline,
+                description: detail.description || scholarship.description,
+                details: detail.details || scholarship.details,
+                funding_type: normalizeFunding(detail.funding_type, scholarship.funding_type),
+                benefits: detail.benefits || scholarship.benefits,
+                requirements: detail.requirements || scholarship.requirements,
+                required_documents: detail.required_documents || scholarship.required_documents,
+                how_to_apply: detail.how_to_apply ?? null,
+                selection: detail.selection ?? null,
+                summary: detail.description || scholarship.summary,
+                apply_link: detail.apply_link ?? scholarship.apply_link ?? null,
+                official_website: detail.official_website ?? scholarship.official_website ?? null,
+                image: faviconFor(detail.apply_link ?? scholarship.apply_link ?? scholarship.link),
+            });
 
-            results.push(added);
-            console.log(`${added.title || "Bourse"} enrichie`);
+            console.log(`[${position}] ✓ ${detail.title || scholarship.title}`);
+        } catch (error) {
+            console.error(`[${position}] ✗ ${scholarship.title} — ${error.message}`);
+            failures.push({ link: scholarship.link, error: error.message });
+            results.push(scholarship);
         }
-    );
+    }
 
-    const links = scholarships.map((s) => s.link);
-    await crawler.run(links);
-    console.log(`${results.length} bourses ScholarshipsAds enrichies avec succès`);
+    const tolerance = Math.max(5, Math.ceil(scholarships.length * 0.05));
+    if (failures.length > tolerance) {
+        throw new Error(
+            `Enrichissement trop incomplet : ${failures.length} échec(s) sur ${scholarships.length} `
+            + `(tolérance ${tolerance}). Aucune donnée ne sera publiée.`
+        );
+    }
+    if (failures.length > 0) {
+        console.warn(`${failures.length} fiche(s) non enrichie(s) : données du listing conservées.`);
+    }
+
+    console.log(`${results.length} bourses ScholarshipsAds enrichies`);
     return results;
 }
