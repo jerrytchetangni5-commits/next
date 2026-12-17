@@ -1,92 +1,64 @@
-// //CSS selectors and constants for scholyhub.com.
-// export const BASE_URL = 'https://scholyhub.com';
-
-// export const SELECTORS = {
-//   //Landing page
-//   card: '.sh-listing-card-wrap',
-//   cardLink: 'a.sh-listing-card',
-//   cardTitle: '.sh-listing-card__title',
-//   cardExcerpt: '.sh-listing-card__excerpt',
-//   cardImage: '.sh-listing-card__media img',
-//   cardFundedBadge: '.sh-card-badge--funded',
-//   nextPage: 'nav.sh-pagination a.next.page-numbers',
-
-//   //Details page
-//   detailTitle: '.sh-detail-hero__title',
-//   detailCountry: '.sh-detail-hero__badges .sh-pill--country',
-//   detailFundedBadge: '.sh-detail-hero__badges .sh-pill--funded',
-//   // Degree-level pills: plain .sh-pill badges (excluding the country/funded ones).
-//   detailLevelPills:
-//     '.sh-detail-hero__badges .sh-pill:not(.sh-pill--country):not(.sh-pill--funded)',
-//   detailUniversity: '.sh-detail-hero__meta-item strong',
-//   deadlineDate: '.sh-apply-card__deadline-date',
-//   applyPrice: '.sh-apply-card__price',
-
-//   // Quick-facts grid (label/value pairs: Total reward, Level, Duration, Location).
-//   factLabel: '.sh-fact__label',
-//   factValue: '.sh-fact__value',
-
-//   // Info-card sections, matched by their heading text (About / Benefits / ...).
-//   infoCard: '.sh-info-card',
-//   infoCardTitle: '.sh-info-card__title',
-//   infoCardBody: '.sh-info-card__body',
-// };
-
-// // data-* attributes present on the listing card wrapper.
-// export const CARD_DATA = {
-//   country: 'data-sh-country',
-//   degree: 'data-sh-degree',
-//   deadlineDays: 'data-sh-deadline-days',
-//   text: 'data-sh-text',
-// };
-
-
-/** CSS selectors for ScholyHub */
+/**
+ * Sélecteurs ScholyHub — site refait en Astro (décembre 2026).
+ *
+ * Ancienne version (WordPress) : `.sh-listing-card-wrap` + pagination
+ *   https://scholyhub.com/scholarships/page/2/
+ * Nouvelle version (Astro) : tout est sur /scholarships/ (244 bourses),
+ *   chaque carte est un `.sx-item` avec des attributs data-*,
+ *   chaque bourse a sa page /scholarships/<slug>/.
+ */
 
 export const BASE_URL = "https://scholyhub.com";
+export const LISTING_URL = `${BASE_URL}/scholarships/`;
 
 export const SELECTORS = {
-    //Landing page
-    card: ".sh-listing-card-wrap",
-    cardLink: "a.sh-listing-card",
-    cardTitle: ".sh-listing-card__title",
-    cardExcerpt: ".sh-listing-card__excerpt",
-    cardImage: ".sh-listing-card__media img",
-    fundedBadge: ".sh-card-badge--funded",
-    nextPage: "a.next.page-numbers",
+    // --- Page de listing (une seule page, pas de pagination) ---
+    card: ".sx-item",
+    cardLink: "a.card",
+    cardTitle: ".card__name",
+    cardProvider: ".card__by",
+    cardCountry: ".card__country",
+    cardDeadline: ".card__foot [data-deadline], .days[data-deadline]",
+    cardFoot: ".card__foot",
+    cardFunding: ".card__meta .tag--full, .card__meta .tag--part",
+    cardLevels: ".card__meta .tag--lv",
 
-    //Detail page
-    mainContent: ".sh-detail-main",
-    pageTitle: "h1.sh-detail-hero__title",
-    countryBadge: ".sh-pill--country",
-    university: ".sh-detail-hero__meta-text strong",
-    aboutBody: "#sh-about .sh-info-card__body",
+    // --- Page de détail ---
+    hero: "section.sh-hero",
+    detailTitle: "h1",
+    detailPlace: ".sh-hero__place",
+    detailProvider: ".sh-hero__by",
+    detailChips: ".sh-chips .sh-chip",
+    detailChecked: ".sh-hero__checked",
+    heroImage: "img.sh-hero__bg",
 
-    //Quick facts
-    fact: ".sh-fact",
-    factLabel: ".sh-fact__label",
-    factValue: ".sh-fact__value",
+    sideCard: ".sh-card",
+    deadlineDate: ".sh-card__date",
+    deadlineText: ".sh-card__text",
+    deadlineIso: ".sh-card__dl [data-deadline]",
+    applyButton: "a#sh-apply",
+    facts: ".sh-card__facts div",
 
-    //sections
-    sections: {
-        about: "#sh-about",
-        benefits: "#sh-benefits",
-        eligibility: "#sh-eligibility",
-        documents: "#sh-documents",
-    },
-    listItems: ".sh-detail-list li",
-    
-    //apply card
-    applyCard: ".sh-apply-card",
-    deadlineDate: ".sh-apply-card__deadline-date",
-    applyButton: ".sh-apply-card .sh-btn--coral",
-    officialWebsiteButton: ".sh-apply-card .sh-btn--ghost",
+    eligibilitySection: "section.sh-elig",
+    eligibilityNote: "section.sh-elig .sh-sec__head p",
+    eligibilityOfficial: "section.sh-elig details.src q",
+
+    benefits: "ul.sh-benefits li strong",
+    requirements: "ol.sh-reqs li",
+    requirementLabel: ".sh-reqs__label",
+    requirementText: "strong",
+
+    howWeChecked: "section.sh-how",
+    lastChecked: ".sh-card__facts",
 };
 
+/** Attributs data-* présents sur chaque carte de listing. */
 export const CARD_DATA = {
-    country: "data-sh-country",
-    degree: "data-sh-degree",
-    deadlineDays: "data-sh-deadline-days",
-    eligibility: "data-sh-eligibility",
-    text: "data-sh-text"
+    name: "data-name",
+    title: "data-title",
+    levels: "data-levels",
+    country: "data-country",
+    date: "data-date",
+    full: "data-full",
+    closed: "data-closed",
 };

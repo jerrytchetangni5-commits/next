@@ -10,7 +10,9 @@ class ScholarshipController extends Controller
     //Landing page (la liste des bourses)
     public function index()
     {
-        $scholarships = Scholarship::where('deadline', '>=', now())->orderBy('deadline')->get();
+        $scholarships = Scholarship::where('deadline', '>=', now())
+            ->orderBy('created_at', 'desc')
+            ->get();
         return response()->json([
             'success' => true,
             'data' => $scholarships
@@ -51,7 +53,7 @@ class ScholarshipController extends Controller
         }
 
         $query->where('deadline', '>=', now());
-        $results  = $query->orderBy('deadline', 'asc')->get();
+        $results = $query->orderBy('created_at', 'desc')->get();
         return response()->json([
             'success' => true,
             'data' => $results
@@ -76,7 +78,7 @@ class ScholarshipController extends Controller
     {
         $scholarships = Scholarship::where('country', $country)
             ->where('deadline', '>=', now())
-            ->orderBy('deadline', 'asc')
+            ->orderBy('created_at', 'desc')
             ->get();
 
         if (!$scholarships->isEmpty()){

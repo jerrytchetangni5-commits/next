@@ -1,233 +1,328 @@
-import { createCrawler } from "../crawler.mjs";
-import { SELECTORS } from "./selector.mjs";
+/**
+ * Source ScholyHub — https://scholyhub.com
+ *
+ * Le site a été refait (Astro) en décembre 2026 :
+ *  - plus de pagination : les 244 bourses tiennent sur /scholarships/ ;
+ *  - plus de `.sh-listing-card-wrap` : les cartes sont des `.sx-item` avec data-* ;
+ *  - les pages de détail ont une nouvelle structure (`.sh-hero`, `.sh-card`, `.sh-benefits`…).
+ *
+ * Aucune protection anti-robot côté ScholyHub : un GET propre suffit.
+ */
+
+import * as cheerio from "cheerio";
+
+import { fetchPage } from "../page-fetcher.mjs";
+import { absoluteUrl } from "../http.mjs";
+import { cleanText } from "../utils.mjs";
 import { DOMAIN_KEYWORDS } from "../config/keywords.mjs";
-import {
-    fetchOfficialScholarshipImage,
-    normalizeScholarshipImage,
-    selectScholarshipImage,
-} from "../scholarship-image.mjs";
+import { selectScholarshipImage } from "../scholarship-image.mjs";
+import { BASE_URL, LISTING_URL, SELECTORS, CARD_DATA } from "./selector.mjs";
 
-export async function ajoutScholyHubScholarships(scholarships){
-    console.log(`Ajout de ${scholarships.length} bourses`);
+const DELAY_MS = Number(process.env.SCHOLYHUB_DELAY_MS ?? 900);
 
-    //créer une map pour une recherche rapide des bourses par lien
-    const scholarshipsMap = new Map(
-        scholarships.map((s) => [s.link, s])
-    );
+const MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+];
 
-    const results = [];
+/** "2026-12-18" -> "December 18, 2026" (même format lisible que l'ancien scraper). */
+function formatDeadline(iso) {
+    if (!iso) return null;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+    if (!match) return cleanText(iso);
+    const [, year, month, day] = match;
+    const monthName = MONTHS[Number(month) - 1];
+    if (!monthName) return cleanText(iso);
+    return `${monthName} ${Number(day)}, ${year}`;
+}
 
-    const crawler = createCrawler(
-        async ({ request, page }) => {
+/** « bachelor master phd » (attribut data-levels) -> « Bachelor's, Master's, PhD » */
+const LEVEL_LABELS = {
+    bachelor: "Bachelor's",
+    master: "Master's",
+    phd: "PhD",
+    other: "Other",
+    fellowship: "Fellowship",
+    diploma: "Diploma",
+    postdoc: "Postdoctoral",
+};
 
-            //récupération via la map
-            const scholarship = scholarshipsMap.get(request.url);
-            if(!scholarship){
-                console.log(`Bourse introuvable pour ${request.url}`);
-                return;
-            }
-            console.log(`Ajout: ${scholarship.title || "Bourse"}`);
+function levelsFromAttribute(value) {
+    if (!value) return [];
+    return value
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((token) => LEVEL_LABELS[token.toLowerCase()] ?? token);
+}
 
-            try{
-                await page.waitForSelector(SELECTORS.mainContent, {
-                    timeout: 15000,
-                });
-            } catch (error) {
-                console.log(`Contenu introuvable ${request.url}`);
-                const image = normalizeScholarshipImage(scholarship.image, request.url);
-                if (!image) {
-                    console.warn(`Aucune image spécifique trouvée: ${scholarship.title} (${request.url})`);
-                }
-                results.push({ ...scholarship, image });
-                return;
-            }
+function text($, selector) {
+    const element = $(selector).first();
+    return element.length ? cleanText(element.text()) : null;
+}
 
-            const detailData = await page.evaluate((params) => {
-                const { selectors, domainKeywords } = params;
-                const clean = (t) => t?.trim().replace(/\s+/g, " ") || null;//fonction locale pour nettoyer du texte
+/** Devine le domaine d'étude à partir du texte (même logique que l'ancienne version). */
+function guessDomain(...chunks) {
+    const haystack = chunks.filter(Boolean).join(" ").toLowerCase();
+    if (!haystack) return null;
 
-                const facts = {};
-                document.querySelectorAll(selectors.fact).forEach((fact) => {
-                    const label = fact.querySelector(selectors.factLabel)?.textContent?.trim();
-                    const value = fact.querySelector(selectors.factValue)?.textContent?.trim();
-                    if(label && value){
-                        facts[clean(label).toLowerCase()] = clean(value);//on stocke la clé
-                    }
-                });
+    for (const keyword of DOMAIN_KEYWORDS) {
+        if (haystack.includes(keyword.toLowerCase())) return keyword;
+    }
 
-                //récupérer les listes
-                const getListItems = (sectionId) => {//cette fonction trouve une section par son ID et récupère tous les éléments ('li') qui se trouvent à l'intérieur.
-                    const section = document.querySelector(sectionId);
-                    if (!section) return null;
-                    const items = section.querySelectorAll(selectors.listItems);
-                    return Array.from(items)
-                        .map((li) => clean(li.textContent))
-                        .filter(Boolean);
-                };
+    const generic = {
+        science: "Science",
+        engineering: "Engineering",
+        business: "Business",
+        law: "Law",
+        medicine: "Medicine",
+        education: "Education",
+        arts: "Arts",
+        humanities: "Humanities",
+        social: "Social Sciences",
+    };
+    for (const [needle, value] of Object.entries(generic)) {
+        if (haystack.includes(needle)) return value;
+    }
+    return null;
+}
 
-                //récupère description
-                const aboutBody = document.querySelector(selectors.sections.about + " .sh-info-card__body"); 
-                const description = aboutBody ? clean(aboutBody.textContent): null;
+/* ------------------------------------------------------------------ */
+/* 1. Listing : une seule page, 244 cartes                             */
+/* ------------------------------------------------------------------ */
 
-                const details = aboutBody ? aboutBody.innerText.trim() : null;
+export async function scrapeScholyHubListing() {
+    console.log(`Lecture du listing : ${LISTING_URL}`);
+    const html = await fetchPage(LISTING_URL, { minDelayMs: DELAY_MS });
+    const $ = cheerio.load(html);
 
-                //récupère les avantages
-                const benefits = getListItems(selectors.sections.benefits)?.join(" ") || null;
+    const cards = $(SELECTORS.card);
+    if (cards.length === 0) {
+        throw new Error(
+            "Aucune carte trouvée sur le listing : le site a peut-être encore changé de structure."
+        );
+    }
+    console.log(`${cards.length} cartes trouvées`);
 
-                //récupère les conditions
-                const requirements = getListItems(selectors.sections.eligibility)?.join(" ") || null;
+    const seenLinks = new Set();
+    const scholarships = [];
 
-                // recupère document requis
-                const requiredDocuments = getListItems(selectors.sections.documents)?.join(" ") || null;
+    cards.each((_, element) => {
+        const card = $(element);
+        const link = absoluteUrl(card.find(SELECTORS.cardLink).first().attr("href"), BASE_URL);
+        if (!link || seenLinks.has(link)) return;
+        seenLinks.add(link);
 
-                //récuper le titre
-                const title = clean(document.querySelector(selectors.pageTitle)?.textContent);
+        const levelsFromTags = card
+            .find(SELECTORS.cardLevels)
+            .map((__, tag) => cleanText($(tag).text()))
+            .get()
+            .filter(Boolean);
+        // Certaines cartes n'affichent pas de puce de niveau : on retombe sur data-levels.
+        const levels = levelsFromTags.length
+            ? levelsFromTags
+            : levelsFromAttribute(card.attr(CARD_DATA.levels));
 
-                let domain = null;
-                if (aboutBody) {
-                    const text = clean(aboutBody.textContent);
-                    if (text) {
-                        const lowerText = text.toLowerCase();
-                        for (const keyword of domainKeywords) {
-                            if (lowerText.includes(keyword.toLowerCase())){
-                                domain = keyword;
-                                break;
-                            }
-                        }
+        const title = cleanText(card.find(SELECTORS.cardTitle).first().text());
 
-                        if (!domain) {
-                            const genericMap = {
-                                'science': 'Science',
-                                'engineering': 'Engineering',
-                                'business': 'Business',
-                                'law': 'Law',
-                                'medicine': 'Medicine',
-                                'education': 'Education',
-                                'arts': 'Arts',
-                                'humanities': 'Humanities',
-                                'social': 'Social Sciences'
-                            };
-                            for (const [key, value] of Object.entries(genericMap)) {
-                                if (lowerText.includes(key)) {
-                                    domain = value;
-                                    break;
-                                }
-                            }
-                        }
-                    }    
-                }
-
-                let university = document.querySelector(selectors.university)?.textContent?.trim() || facts["host university"] || facts["host institution"] || facts["institution"] || facts["university"] || null;
-                if(!university && aboutBody) {
-                    const text = clean(aboutBody.textContent);
-                    if(text) {
-                        const uniMatch = text.match(/(University\s+of\s+[A-Za-zÀ-ÿ\s\-]+|[A-Za-zÀ-ÿ\s\-]+University)/i);
-                        if(uniMatch){
-                            university = clean(uniMatch[1]);
-                        }
-                    }
-                }
-
-                //deadline
-                let deadline = facts["deadline"] || null;
-                if(!deadline){
-                    const deadlineEl = document.querySelector(selectors.deadlineDate);
-                    deadline = deadlineEl ? clean(deadlineEl.textContent) : null;
-                }
-
-                const apply_link = document.querySelector(selectors.applyButton)?.href ?? null;
-                const official_website = document.querySelector(selectors.officialWebsiteButton)?.href ?? null;
-                const getImageCandidates = (img) => {
-                    const getSrcsetCandidates = (srcset) => srcset
-                        ? srcset.split(",").map((candidate) => candidate.trim().split(/\s+/)[0])
-                        : [];
-                    const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || [])
-                        .flatMap((source) => getSrcsetCandidates(source.getAttribute("srcset")));
-
-                    return [
-                        img.getAttribute("data-src"),
-                        img.getAttribute("data-lazy-src"),
-                        img.getAttribute("data-original"),
-                        ...getSrcsetCandidates(img.getAttribute("data-srcset")),
-                        ...getSrcsetCandidates(img.getAttribute("srcset")),
-                        ...pictureSources,
-                        img.currentSrc,
-                        img.getAttribute("src"),
-                    ].filter(Boolean);
-                };
-                const imageCandidates = [
-                    document.querySelector('meta[property="og:image"]')?.getAttribute("content"),
-                    document.querySelector('meta[property="og:image:secure_url"]')?.getAttribute("content"),
-                    document.querySelector('meta[name="twitter:image"]')?.getAttribute("content"),
-                    document.querySelector('link[rel="image_src"]')?.getAttribute("href"),
-                    ...Array.from(document.querySelectorAll(`${selectors.mainContent} img`))
-                        .flatMap(getImageCandidates),
-                ].filter(Boolean);
-
-                return{
-                    title,
-                    details,
-                    benefits,
-                    requirements,
-                    required_documents: requiredDocuments,
-                    domain,
-                    university,
-                    level: facts["level"] || facts["degree"] || null,
-                    country: facts["location"] || facts["country"] || null,
-                    funding_type: facts["funding type"] || facts["funding"] || null,
-                    deadline,
-                    apply_link,
-                    official_website,
-                    imageCandidates,
-                };
-            }, {selectors: SELECTORS, domainKeywords: DOMAIN_KEYWORDS});
-
-            let image = selectScholarshipImage(
-                [...detailData.imageCandidates, scholarship.image],
-                request.url
-            );
-            if (!image && detailData.apply_link && detailData.official_website) {
-                try {
-                    image = await fetchOfficialScholarshipImage(
-                        detailData.apply_link,
-                        detailData.official_website
-                    );
-                } catch (error) {
-                    console.warn(
-                        `Impossible de récupérer l'image officielle pour ${scholarship.title}: ${error.message}`
-                    );
-                }
-            }
-            if (!image) {
-                console.warn(`Aucune image spécifique trouvée: ${scholarship.title} (${request.url})`);
-            }
-
-            //construction de l'object final
-            const added = {
-                ...scholarship,
-                image,
-                level: detailData.level || scholarship.level,    
-                country: detailData.country || scholarship.country,
-                funding_type: detailData.funding_type || scholarship.funding_type,
-                domain: detailData.domain || scholarship.domain,
-                university: detailData.university || scholarship.university,
-                description: detailData.description || scholarship.summary,
-                details: detailData.details || scholarship.details,
-                benefits: detailData.benefits || scholarship.benefits,
-                requirements: detailData.requirements || scholarship.requirements,
-                required_documents: detailData.required_documents || scholarship.required_documents,
-                deadline: detailData.deadline || scholarship.deadline,
-                apply_link: detailData.apply_link || scholarship.apply_link || null,
-                official_website: detailData.official_website || scholarship.official_website || null,
-            };
-
-            results.push(added);
-            console.log(`${scholarship.title || "Bourse"} ajoutée`);
+        let fundingType = cleanText(card.find(SELECTORS.cardFunding).first().text()) || null;
+        if (!fundingType) {
+            // data-full="1" ou attribut vide => financement complet ; data-full="0" => non.
+            const full = card.attr(CARD_DATA.full);
+            if (full !== undefined && full !== "0") fundingType = "Fully Funded";
         }
-    );
+        const isoDeadline = card.find(SELECTORS.cardDeadline).first().attr("data-deadline")
+            ?? card.attr(CARD_DATA.date)
+            ?? null;
+        const countryElement = card.find(SELECTORS.cardCountry).first().clone();
+        countryElement.find("img").remove();
 
-    const links = scholarships.map((s) => s.link);
-    await crawler.run(links);//lancer le crawler sur les liens
-    console.log(`${results.length} bourses ajoutées`)
-    return results;
+        scholarships.push({
+            title,
+            country: cleanText(countryElement.text()) || null,
+            university: cleanText(card.find(SELECTORS.cardProvider).first().text()) || null,
+            domain: null,
+            level: levels.length ? levels.join(", ") : null,
+            deadline: formatDeadline(isoDeadline),
+            description: null,
+            details: null,
+            funding_type: fundingType,
+            benefits: null,
+            requirements: null,
+            required_documents: null,
+            imageCandidates: [],
+            link,
+            summary: null,
+            apply_link: null,
+            official_website: null,
+            source: "Scholyhub",
+        });
+    });
+
+    return scholarships;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Détail : une page par bourse                                      */
+/* ------------------------------------------------------------------ */
+
+function parseDetail(html, pageUrl) {
+    const $ = cheerio.load(html);
+
+    // --- En-tête ---
+    const title = text($, SELECTORS.detailTitle);
+
+    const place = $(SELECTORS.detailPlace).first().clone();
+    place.find("img").remove();
+    const hostType = cleanText(place.find("span").first().text())?.replace(/^·\s*/, "") ?? null;
+    place.find("span").remove();
+    const country = cleanText(place.text()) || null;
+
+    const provider = cleanText(text($, SELECTORS.detailProvider)?.replace(/^offered by\s*/i, "")) || null;
+
+    // --- Chips : financement / niveaux / statut ---
+    // Le type de financement est parfois une puce sans classe (juste « Partial Funding »),
+    // donc on se fie au texte et pas seulement aux classes CSS.
+    const chips = $(SELECTORS.detailChips);
+    let fundingType = null;
+    const levels = [];
+    chips.each((_, chip) => {
+        const element = $(chip);
+        const label = cleanText(element.text());
+        if (!label) return;
+        const classes = element.attr("class") ?? "";
+        if (classes.includes("sh-chip--closed") || classes.includes("sh-chip--dl")) return;
+
+        if (/funded|funding|tuition|scholarship value/i.test(label)) {
+            fundingType ??= label;
+        } else {
+            levels.push(label);
+        }
+    });
+
+    // --- Échéance ---
+    const isoDeadline = $(`${SELECTORS.sideCard} [data-deadline]`).first().attr("data-deadline")
+        ?? $(".sh-chips .sh-chip--dl [data-deadline]").first().attr("data-deadline")
+        ?? null;
+    const deadline = text($, SELECTORS.deadlineDate)
+        || text($, SELECTORS.deadlineText)
+        || formatDeadline(isoDeadline);
+
+    // --- Éligibilité ---
+    const eligibilityNote = text($, SELECTORS.eligibilityNote);
+    const eligibilityOfficial = text($, SELECTORS.eligibilityOfficial);
+
+    // --- Contenu ---
+    const benefits = $(SELECTORS.benefits)
+        .map((_, element) => cleanText($(element).text()))
+        .get()
+        .filter(Boolean);
+
+    const requirements = $(SELECTORS.requirements)
+        .map((_, element) => {
+            const item = $(element);
+            const label = cleanText(item.find(SELECTORS.requirementLabel).first().text());
+            const value = cleanText(item.find(SELECTORS.requirementText).first().text());
+            if (label && value) return `${label} : ${value}`;
+            return value || label || cleanText(item.text());
+        })
+        .get()
+        .filter(Boolean);
+
+    // --- Liens ---
+    const applyLink = absoluteUrl($(SELECTORS.applyButton).first().attr("href"), pageUrl);
+    const officialSite = absoluteUrl($(SELECTORS.facts).first().find("dd a").attr("href"), pageUrl);
+
+    // --- Image : la photo pays de la page de détail (le site n'a plus d'image par bourse) ---
+    const imageCandidates = [
+        $(SELECTORS.heroImage).first().attr("src"),
+    ].filter(Boolean);
+
+    // --- Description : reconstruite à partir des faits (le site n'a plus de prose) ---
+    const descriptionParts = [
+        title,
+        fundingType ? `— ${fundingType}` : null,
+        levels.length ? `for ${levels.join(" / ")}` : null,
+        country ? `in ${country}` : null,
+        provider ? `(${provider})` : null,
+        eligibilityNote ? `· ${eligibilityNote}` : null,
+    ].filter(Boolean);
+    const description = cleanText(descriptionParts.join(" "));
+
+    return {
+        title,
+        description,
+        details: eligibilityOfficial || null,
+        benefits: benefits.length ? benefits.join(" ; ") : null,
+        requirements: requirements.length ? requirements.join(" ; ") : null,
+        domain: guessDomain(...benefits, ...requirements, description),
+        country,
+        hostType,
+        university: provider,
+        level: levels.length ? levels.join(", ") : null,
+        funding_type: fundingType,
+        deadline,
+        apply_link: applyLink,
+        official_website: officialSite ?? applyLink,
+        imageCandidates,
+    };
+}
+
+/**
+ * Enrichit les bourses du listing en visitant chaque page de détail.
+ * Signature conservée : (scholarships) => scholarships enrichies.
+ */
+export async function ajoutScholyHubScholarships(scholarships) {
+    console.log(`Enrichissement de ${scholarships.length} bourses ScholyHub…`);
+
+    const enriched = [];
+    const failures = [];
+
+    for (const [index, scholarship] of scholarships.entries()) {
+        const position = `${index + 1}/${scholarships.length}`;
+        try {
+            const html = await fetchPage(scholarship.link, {
+                minDelayMs: DELAY_MS,
+                referer: LISTING_URL,
+            });
+            const detail = parseDetail(html, scholarship.link);
+
+            const image = selectScholarshipImage(
+                [...detail.imageCandidates, ...(scholarship.imageCandidates ?? [])],
+                scholarship.link
+            );
+
+            enriched.push({
+                ...scholarship,
+                title: detail.title || scholarship.title,
+                country: detail.country || scholarship.country,
+                university: detail.university || scholarship.university,
+                domain: detail.domain || scholarship.domain,
+                level: detail.level || scholarship.level,
+                deadline: detail.deadline || scholarship.deadline,
+                description: detail.description || scholarship.description,
+                details: detail.details || scholarship.details,
+                funding_type: detail.funding_type || scholarship.funding_type,
+                benefits: detail.benefits || scholarship.benefits,
+                requirements: detail.requirements || scholarship.requirements,
+                required_documents: scholarship.required_documents ?? null,
+                image,
+                summary: detail.description || scholarship.summary,
+                apply_link: detail.apply_link ?? scholarship.apply_link ?? null,
+                official_website: detail.official_website ?? scholarship.official_website ?? null,
+            });
+
+            console.log(`[${position}] ✓ ${detail.title || scholarship.title}`);
+        } catch (error) {
+            console.error(`[${position}] ✗ ${scholarship.title || scholarship.link} — ${error.message}`);
+            failures.push(scholarship.link);
+            // On garde la bourse avec les infos du listing plutôt que de la perdre.
+            enriched.push({ ...scholarship, image: selectScholarshipImage(scholarship.imageCandidates, scholarship.link) });
+        }
+    }
+
+    if (failures.length > 0) {
+        console.warn(`${failures.length} page(s) de détail en échec (données du listing conservées).`);
+    }
+    console.log(`${enriched.length} bourses ScholyHub enrichies`);
+    return enriched;
 }
