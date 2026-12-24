@@ -2,14 +2,22 @@ name: Notify deadlines
 
 on:
   schedule:
-    - cron: '00 07 * * *' # Tous les jours à 8h00(1H d'avance)
-  workflow_dispatch: # Permet de le lancer manuellement
+    - cron: '00 07 * * *' # tous les jours à 07:00 UTC
+  workflow_dispatch: # permet de le lancer manuellement
+
+permissions: {}
+
+concurrency:
+  group: notify-deadlines
+  cancel-in-progress: false
 
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Trigger notifications
         run: |
-          curl -f -X POST https://next-cnb4.onrender.com/api/cron/notify-deadlines \
+          curl -fsS --max-time 60 --retry 3 --retry-delay 10 \
+            -X POST https://next-cnb4.onrender.com/api/cron/notify-deadlines \
             -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}"

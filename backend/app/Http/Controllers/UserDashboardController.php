@@ -38,9 +38,7 @@ class UserDashboardController extends Controller
             'gender',
             'study_level',
             'study_domain',
-            'average',
-            'languages',
-            'skills'
+            'destination_countries'
         ];
 
         $filled = 0;

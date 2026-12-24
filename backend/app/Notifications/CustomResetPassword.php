@@ -34,7 +34,7 @@ class CustomResetPassword extends Notification
      */
     public function toMail(object $notifiable): MailMessage
     {
-        $frontendUrl = env('FRONTEND_URL', 'https://next.mameribj.com');
+        $frontendUrl = rtrim((string) config('app.frontend_url'), '/');
         $url = $frontendUrl . '/auth/reset-password?token=' . $this->token . '&email=' . urlencode($notifiable->email);
 
         return (new MailMessage)
@@ -44,8 +44,7 @@ class CustomResetPassword extends Notification
             ->action('Reset Password', $url)
             ->line('This password reset link will expire in 60 minutes.')
             ->line('If you did not request a password reset, no further action is required.')
-            ->salutation('Regards,')
-            ->salutation('The Next Team - Make by the gratest of all time Jerry and his assistant, little Hermione');
+            ->salutation('The Next Team');
     }
 
     /**

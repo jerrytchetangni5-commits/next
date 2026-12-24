@@ -14,8 +14,6 @@ use App\Http\Controllers\CvController;
 use App\Http\Controllers\ContactController;
 use App\Http\Controllers\AuthGoogleController;
 use App\Http\Controllers\GeminiController;
-use App\Http\Controllers\NotificationController;
-use App\Http\Controllers\ScholarshipSyncController;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -99,12 +97,24 @@ Route::middleware(['auth:sanctum', 'admin'])->prefix('admin')->group(function(){
 });
 
 
-Route::post('/cron/sync-scholarships', [ScholarshipSyncController::class, 'handle']);
+/**
+ * Vrai si l'appelant fournit le secret des tâches planifiées.
+ * Refuse systématiquement quand CRON_SECRET n'est pas configuré : sans ce
+ * garde-fou, `null !== null` laissait passer toutes les requêtes.
+ */
+$cronAllowed = static function (Request $request): bool {
+    $secret = config('services.cron_secret');
 
+    if (!is_string($secret) || $secret === '') {
+        return false;
+    }
 
-Route::post('/cron/sync-scholarships', function (Request $request) {
-    if ($request->header('X-Cron-Secret') !== config('services.cron_secret')) {
-        abort(403);
+    return hash_equals($secret, (string) $request->header('X-Cron-Secret'));
+};
+
+Route::post('/cron/sync-scholarships', function (Request $request) use ($cronAllowed) {
+    if (! $cronAllowed($request)) {
+        abort(403, 'Non autorisé');
     }
 
     $data = $request->input('scholarships', []);
@@ -115,11 +125,11 @@ Route::post('/cron/sync-scholarships', function (Request $request) {
         Artisan::call('scholarships:import', ['path' => $path]);
         $output = Artisan::output();
     } catch (\Throwable $e) {
+        \Illuminate\Support\Facades\Log::error('Erreur cron sync-scholarships: ' . $e->getMessage());
+
         return response()->json([
             'status' => 'error',
-            'message' => $e->getMessage(),
-            'file' => $e->getFile(),
-            'line' => $e->getLine(),
+            'message' => 'Import impossible',
         ], 500);
     }
 
@@ -131,8 +141,8 @@ Route::post('/cron/sync-scholarships', function (Request $request) {
 });
 
 
-Route::get('/debug/cv-templates', function (Request $request) {
-    if ($request->header('X-Cron-Secret') !== config('services.cron_secret')) {
+Route::get('/debug/cv-templates', function (Request $request) use ($cronAllowed) {
+    if (! $cronAllowed($request)) {
         abort(403, 'Non autorisé');
     }
     
@@ -145,8 +155,8 @@ Route::get('/debug/cv-templates', function (Request $request) {
     ]);
 });
 
-Route::post('/debug/seed-cv', function (Request $request) {
-    if ($request->header('X-Cron-Secret') !== config('services.cron_secret')) {
+Route::post('/debug/seed-cv', function (Request $request) use ($cronAllowed) {
+    if (! $cronAllowed($request)) {
         abort(403, 'Non autorisé');
     }
     
@@ -167,9 +177,8 @@ Route::post('/debug/seed-cv', function (Request $request) {
 });
 
 // Route pour déclencher les notifications de deadline via GitHub Actions
-Route::post('/cron/notify-deadlines', function (Request $request) {
-    // Vérification de sécurité (optionnelle mais recommandée)
-    if (config('services.cron_secret') && $request->header('X-Cron-Secret') !== config('services.cron_secret')) {
+Route::post('/cron/notify-deadlines', function (Request $request) use ($cronAllowed) {
+    if (! $cronAllowed($request)) {
         abort(403, 'Non autorisé');
     }
 

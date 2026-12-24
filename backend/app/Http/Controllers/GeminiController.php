@@ -37,8 +37,7 @@ class GeminiController extends Controller
             \Log::error('GeminiController error: ' .$e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Le service IA est indisponible pour le moment',
-                'debug' => $e->getMessage()
+                'message' => 'Le service IA est indisponible pour le moment'
             ], 503);
         }
     }

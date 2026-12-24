@@ -27,7 +27,8 @@ use App\Notifications\CustomResetPassword;
     'gender',
     'study_level',
     'study_domain',
-    'destination_countries'
+    'destination_countries',
+    'email_verified_at'
 
 ])]
 #[Hidden(['password', 'remember_token'])]

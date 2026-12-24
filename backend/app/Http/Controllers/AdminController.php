@@ -24,11 +24,11 @@ class AdminController extends Controller
         $user = $request->user();
 
         //valider les données reçu
-        $user->validate([
+        $request->validate([
             'first_name' => 'required|string|max:80',
             'last_name' => 'required|string|max:80',
             'email' => 'required|email|unique:users,email,' .$user->id,
-            'country' => 'nullable|string'
+            'country' => 'nullable|string|max:100'
         ]);
 
         //mettre à jour informations

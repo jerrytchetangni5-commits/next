@@ -115,4 +115,12 @@ return [
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
     ],
 
+    /*
+    | Adresse qui reçoit les messages du formulaire de contact.
+    | Lue via config('mail.admin_address') — env() ne fonctionne plus
+    | lorsque la configuration est mise en cache.
+    */
+
+    'admin_address' => env('ADMIN_EMAIL', env('MAIL_FROM_ADDRESS', 'hello@example.com')),
+
 ];

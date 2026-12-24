@@ -30,8 +30,9 @@ class SyncScholarships extends Command
         ];
 
         // 1. Scraper les sites
+        // timeout(900) : le scraping complet dépasse largement les 60 s par défaut
         $this->info('ScholyHub');
-        $result1 = Process::path($scraperPath)->run('npm run scrape:hub');
+        $result1 = Process::path($scraperPath)->timeout(900)->run('npm run scrape:hub');
 
         if ($result1->successful()) {
             $this->info('Import Scholyhub en cours...');
@@ -42,7 +43,7 @@ class SyncScholarships extends Command
         }
 
         $this->info('ScholarshipsAds');
-        $result2 = Process::path($scraperPath)->run('npm run scrape:ads');
+        $result2 = Process::path($scraperPath)->timeout(900)->run('npm run scrape:ads');
 
         if ($result2->successful()) {
             $this->info('Import ScholarshipsAds en cours...');
@@ -56,7 +57,7 @@ class SyncScholarships extends Command
 
         // 4. Supprimer les bourses expirées (via le service)
         $this->info('Nettoyage de la base');
-        $deleted = $importer->removeExptredScholarships();
+        $deleted = $importer->removeExpiredScholarships();
         $duration = now()->diffInSeconds($start);
 
         $this->newLine();
@@ -73,29 +74,6 @@ class SyncScholarships extends Command
 
         if ($globalStats['expired'] > 0 || $deleted > 0 || $globalStats['duplicates'] > 0) {
             $this->warn('Les bourses expirées et les doublons ont été automatiquement filtrés.');
-        }
-
-        return 0;
-
-
-        // 5. Récupérer les stats de l'import
-        $stats = $this->getImportStats();
-
-        $duration = now()->diffInSeconds($start);
-
-        $this->newLine();
-        $this->info('Synchronisation terminée en ' . $duration . ' secondes.');
-        $this->info('RÉSULTATS');
-        $this->line(" Bourses lues       : {$stats['total']}");
-        $this->line(" Nouvelles           : {$stats['created']}");
-        $this->line(" Mises à jour       : {$stats['updated']}");
-        $this->line(" Expirées ignorées  : {$stats['expired']}");
-        $this->line(" Supprimées        : {$deleted}");
-        $this->line(" Erreurs            : {$stats['errors']}");
-        $this->newLine();
-
-        if ($stats['expired'] > 0 || $deleted > 0) {
-            $this->warn('Les bourses expirées ont été automatiquement nettoyées.');
         }
 
         return 0;
