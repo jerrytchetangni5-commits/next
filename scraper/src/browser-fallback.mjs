@@ -13,11 +13,34 @@ import { USER_AGENT, sleep } from "./http.mjs";
 let browserPromise = null;
 let activeContexts = 0;
 
+const HEADLESS = process.env.SCRAPER_HEADLESS !== "false";
+
+const LAUNCH_ARGS = [
+    "--disable-blink-features=AutomationControlled",
+    "--disable-features=IsolateOrigins,site-per-process",
+    "--no-sandbox",
+];
+
+async function launchBrowser() {
+    // Le "nouveau" mode headless de Chromium (channel: chromium) est bien moins
+    // detectable par Cloudflare que l'ancien headless shell : c'est lui qu'on
+    // utilise dès que le navigateur installé le permet.
+    if (HEADLESS) {
+        try {
+            return await chromium.launch({ headless: true, channel: "chromium", args: LAUNCH_ARGS });
+        } catch (error) {
+            console.warn(`  ↳ Nouveau headless indisponible (${error.message.split("\n")[0]}), repli sur le headless standard.`);
+        }
+    }
+
+    return chromium.launch({ headless: HEADLESS, args: LAUNCH_ARGS });
+}
+
 async function getBrowser() {
     if (!browserPromise) {
-        browserPromise = chromium.launch({
-            headless: process.env.SCRAPER_HEADLESS !== "false",
-            args: ["--disable-blink-features=AutomationControlled"],
+        browserPromise = launchBrowser().catch((error) => {
+            browserPromise = null;
+            throw error;
         });
     }
     return browserPromise;
@@ -55,18 +78,23 @@ export async function fetchWithBrowser(url, options = {}) {
 
         // Laisse Cloudflare terminer son challenge JS si présent.
         const deadline = Date.now() + timeoutMs;
+        let lastState = { title: "", text: "" };
         while (Date.now() < deadline) {
-            const state = await page.evaluate(() => ({
+            lastState = await page.evaluate(() => ({
                 title: document.title,
                 text: document.body?.innerText ?? "",
             }));
-            if (!isChallenge(state.title, state.text)) break;
+            if (!isChallenge(lastState.title, lastState.text)) break;
             await sleep(1_500);
         }
 
         const status = response?.status() ?? 0;
         if (status >= 400) {
             throw new Error(`Le navigateur obtient aussi HTTP ${status} : ${url}`);
+        }
+
+        if (isChallenge(lastState.title, lastState.text)) {
+            throw new Error(`Challenge Cloudflare non résolu dans le navigateur : ${url}`);
         }
 
         const content = as === "text"

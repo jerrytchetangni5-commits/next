@@ -12,6 +12,7 @@
 import * as cheerio from "cheerio";
 
 import { fetchPage } from "../page-fetcher.mjs";
+import { fetchWithBrowser } from "../browser-fallback.mjs";
 import { absoluteUrl } from "../http.mjs";
 import { cleanText } from "../utils.mjs";
 import { DOMAIN_KEYWORDS } from "../config/keywords.mjs";
@@ -92,13 +93,24 @@ function guessDomain(...chunks) {
 
 export async function scrapeScholyHubListing() {
     console.log(`Lecture du listing : ${LISTING_URL}`);
-    const html = await fetchPage(LISTING_URL, { minDelayMs: DELAY_MS });
-    const $ = cheerio.load(html);
+    let html = await fetchPage(LISTING_URL, { minDelayMs: DELAY_MS });
+    let $ = cheerio.load(html);
+    let cards = $(SELECTORS.card);
 
-    const cards = $(SELECTORS.card);
     if (cards.length === 0) {
+        // Page de challenge Cloudflare servie en HTTP 200 (ou HTML inattendu) :
+        // on retente avec un vrai navigateur avant de déclarer un échec.
+        console.warn("  ↳ Aucune carte dans le HTML reçu, nouvelle tentative via le navigateur…");
+        html = await fetchWithBrowser(LISTING_URL, { as: "html" });
+        $ = cheerio.load(html);
+        cards = $(SELECTORS.card);
+    }
+
+    if (cards.length === 0) {
+        const preview = html.replace(/\s+/g, " ").slice(0, 300);
         throw new Error(
-            "Aucune carte trouvée sur le listing : le site a peut-être encore changé de structure."
+            "Aucune carte trouvée sur le listing : le site a peut-être encore changé de structure. " +
+            `Début du HTML reçu : ${preview}`
         );
     }
     console.log(`${cards.length} cartes trouvées`);
