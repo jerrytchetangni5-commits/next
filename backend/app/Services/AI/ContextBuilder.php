@@ -40,7 +40,7 @@ class ContextBuilder
         if($filters && is_array($filters)){
             $context .= "**Recherche demandé par l'utilisateur :**\n";
             $context .= json_encode($filters, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n\n";
-            $results = this->searchScholarships($filters);
+            $results = $this->searchScholarships($filters);
 
             if (!empty($results)){
                 $context .= "**Bourses trouvées dans next :**\n";
@@ -76,8 +76,6 @@ class ContextBuilder
             'level' => $scholarship->level,
             'deadline' => $scholarship->deadline,
             'funding_type' => $scholarship->funding_type,
-            'amount' => $scholarship->amount,
-            'currency' => $scholarship->currency,
             'benefits' => $scholarship->benefits,
             'requirements' => $scholarship->requirements
         ];
@@ -85,7 +83,10 @@ class ContextBuilder
 
     private function searchScholarships(array $filters): array
     {
-        $query = Scholarship::query();
+        // Toujours filtrer les bourses expirées : l'IA ne doit pas recommander
+        // une opportunité déjà clôturée.
+        $query = Scholarship::query()->where('deadline', '>=', now());
+
         if (!empty($filters['country'])){
             $query->where('country', 'LIKE', '%' . $filters['country'] . '%');
         }

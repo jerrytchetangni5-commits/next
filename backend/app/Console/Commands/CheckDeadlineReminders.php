@@ -41,7 +41,7 @@ class CheckDeadlineReminders extends Command
                     }
 
                     $deadline = Carbon::parse($scholarship->deadline);
-                    $daysLeft = $today->diffInDays($deadline, false);
+                    $daysLeft = (int) $today->diffInDays($deadline, false);
                     $reminderDays = config('notifications.reminder_days', [30, 14, 7, 3, 1]);
 
                     if (!in_array($daysLeft, $reminderDays)){
@@ -69,20 +69,21 @@ class CheckDeadlineReminders extends Command
 
                     $message = "La bourse \"{$scholarship->title}\"ferme dans {$daysLeft} jour" . ($daysLeft > 1 ? 's' : '') . ". Ne manquez pas cette opportunité !";
 
-                    //sauvegarde en base
-                    Notification::create([
-                        'user_id' => $user->id,
-                        'scholarship_id' => $scholarship->id,
-                        'type' => 'deadline_reminder',
-                        'title' => $title,
-                        'message' => $message,
-                        'link' => "/scholarships/{$scholarship->id}",
-                        'sent_at' => now(),
-                    ]);
-
                     try{
                         Mail::to($user->email)->send(new DeadlineReminderMail($scholarship, $daysLeft));
                         $count++;
+
+                        // On n'enregistre la notification qu'après un envoi réussi :
+                        // sinon un échec SMTP bloquerait le rappel pour toujours.
+                        Notification::create([
+                            'user_id' => $user->id,
+                            'scholarship_id' => $scholarship->id,
+                            'type' => 'deadline_reminder',
+                            'title' => $title,
+                            'message' => $message,
+                            'link' => "/scholarships/{$scholarship->id}",
+                            'sent_at' => now(),
+                        ]);
                     } catch (\Exception $e) {
                         \Log::error("Erreur envoi email à {$user->email} : " . $e->getMessage());
                     }

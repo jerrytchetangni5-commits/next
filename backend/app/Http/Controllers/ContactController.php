@@ -27,8 +27,8 @@ class ContactController extends Controller
 
         // 2. Valider les données
         $validated = $request->validate([
-            'message' => 'required|string',
-            'phone_number' => 'nullable|integer',
+            'message' => 'required|string|max:5000',
+            'phone_number' => 'nullable|string|max:30',
         ]);
 
         // 3. Sauvegarder le message en base
@@ -47,7 +47,7 @@ class ContactController extends Controller
                 'user' => $user,
                 'message' => $validated['message'],
             ], function ($mail) use ($user) {
-                $mail->to(env('ADMIN_EMAIL'))
+                $mail->to(config('mail.admin_address'))
                     ->subject('Nouveau message de contact - Next');
             });
         } catch (\Exception $e) {

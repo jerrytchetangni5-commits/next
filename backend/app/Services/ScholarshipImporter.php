@@ -93,6 +93,17 @@ class ScholarshipImporter
         return $stats;
     }
 
+    /**
+     * Supprime de la base les bourses dont la date limite est passée.
+     * Retourne le nombre de lignes supprimées.
+     */
+    public function removeExpiredScholarships(): int
+    {
+        return Scholarship::whereNotNull('deadline')
+            ->where('deadline', '<', now()->startOfDay())
+            ->delete();
+    }
+
     private function isExpired(array $item): bool
     {
         $deadline = $item['deadline'] ?? null;

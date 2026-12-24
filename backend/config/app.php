@@ -56,6 +56,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Frontend URL
+    |--------------------------------------------------------------------------
+    |
+    | Utilisée pour construire les liens envoyés par email (réinitialisation de
+    | mot de passe, redirections). Lue via config() et non env() pour rester
+    | disponible une fois `php artisan config:cache` exécuté.
+    |
+    */
+
+    'frontend_url' => env('FRONTEND_URL', 'https://next-hj.vercel.app'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------
     |

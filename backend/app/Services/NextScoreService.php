@@ -73,6 +73,7 @@ class NextScoreService
             return 0;
         }
 
+
         $userLevel = strtolower(trim($user->study_level));
         $scholarshipLevel = strtolower(trim($scholarship->level));
 
@@ -98,18 +99,17 @@ class NextScoreService
         return 0;
     }
 
-    $userCountry = strtolower(trim($user->destination_countries));
-    $scholarshipCountry = strtolower(trim($scholarship->country));
+    // destination_countries est une liste CSV (« France, Canada, Allemagne ») :
+    // on compare pays par pays pour éviter qu'un « Congo » matche
+    // « Democratic Republic of the Congo » ou qu'un pays court matche tout.
+    $userCountries = array_filter(array_map(
+        static fn ($country) => strtolower(trim($country)),
+        explode(',', (string) $user->destination_countries)
+    ));
+    $scholarshipCountry = strtolower(trim((string) $scholarship->country));
 
-    if ($userCountry === $scholarshipCountry) {
+    if (in_array($scholarshipCountry, $userCountries, true)) {
         return self::WEIGHTS['country'];
-    }
-
-    if (
-        str_contains($userCountry, $scholarshipCountry) ||
-        str_contains($scholarshipCountry, $userCountry)
-    ) {
-        return (int) (self::WEIGHTS['country'] / 2);
     }
 
     return 0;

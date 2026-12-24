@@ -57,7 +57,9 @@ class UserRecommendationController extends Controller
 
         // SCORE DE COMPATIBILITE
 
-        $recommendations = $query->get() //get() exécute la requete et retourne une collection de bourses
+        // Le scoring est fait en PHP : on borne le nombre de lignes chargées
+        // pour ne pas saturer la mémoire de l'instance Render.
+        $recommendations = $query->orderBy('created_at', 'desc')->limit(500)->get() //get() exécute la requete et retourne une collection de bourses
             ->map(function ($scholarship) use ($user) { // map() transforme chaque bourse en tableau avec les données formatées
 
                 $score = $this->scoreService->calculateScore($user, $scholarship); //On fait un appel au servise pour calculer le score

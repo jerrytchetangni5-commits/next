@@ -47,7 +47,7 @@ class UserProfileController extends Controller
             'gender' => 'nullable|string|in:Homme,Femme',
             'study_level' => 'nullable|string',
             'study_domain' => 'nullable|string',
-            'destination_countries' => 'nullable|string|max:50'    
+            'destination_countries' => 'nullable|string|max:255'    
         ]);
 
         $user->update($validated);

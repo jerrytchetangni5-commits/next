@@ -35,7 +35,6 @@ class AdminScholarshipController extends Controller
             'link' => 'required|url',
             'source' => 'nullable|string|max:100'
         ]);
-        $days_remaining = Carbon::now()->diffInDays($request->deadline, false);
 
         //créer la bourse
         $scholarship = Scholarship::create([
@@ -46,10 +45,8 @@ class AdminScholarshipController extends Controller
             'deadline' => $request->deadline,
             'description' => $request->description,
             'funding_type' => $request->funding_type,
-            'amount' => $request->amount,
-            'benefits' => $request->beneficts,
-            'days_remaining' => $days_remaining,
-            'requirement' => $request->requirement,
+            'benefits' => $request->benefits,
+            'requirements' => $request->requirements ?? $request->requirement,
             'image' => $request->image,
             'link' => $request->link,
             'source' => $request->source
@@ -68,13 +65,13 @@ class AdminScholarshipController extends Controller
         $scholarship = Scholarship::find($id);
         if(!$scholarship){
             return response()->json([
-                'success' => true,
+                'success' => false,
                 'message' => 'Bourse introuvable'
-            ]);
+            ], 404);
         }
         return response()->json([
             'success' => true,
-            'date' => $scholarship
+            'data' => $scholarship
         ], 200);
     }
 
@@ -104,22 +101,18 @@ class AdminScholarshipController extends Controller
             'link' => 'required|url',
             'source' => 'nullable|string|max:100'
         ]);
-        $days_remaining = Carbon::now()->diffInDays($request->deadline, false);
 
         // Mis à jour des informations de la bourse
         $scholarship->update([
             'title' => $request->title,
             'country' => $request->country,
-            'region' => $request->region,
             'university' => $request->university,
             'domain' => $request->domain,
             'deadline' => $request->deadline,
             'description' => $request->description,
             'funding_type' => $request->funding_type,
-            'amount' => $request->amount,
-            'benefits' => $request->beneficts,
-            'days_remaining' => $days_remaining,
-            'requirement' => $request->requirement,
+            'benefits' => $request->benefits,
+            'requirements' => $request->requirements ?? $request->requirement,
             'image' => $request->image,
             'link' => $request->link,
             'source' => $request->source

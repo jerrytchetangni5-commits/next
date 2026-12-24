@@ -9,6 +9,7 @@ on:
 jobs:
   scrape-scholyhub:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     permissions:
       actions: read
       contents: read
@@ -191,6 +192,10 @@ jobs:
 
   scrape-scholarshipsads:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: scrape-scholarshipsads-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
