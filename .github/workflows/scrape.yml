@@ -161,7 +161,6 @@ jobs:
           retention-days: 90
 
   scrape-scholarshipsads:
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -172,21 +171,40 @@ jobs:
 
       - name: Install dependencies
         working-directory: scraper
-        run: npm install
+        run: npm ci
 
-      - name: Install Playwright browsers
-        working-directory: scraper
-        run: npx playwright install --with-deps chromium
+      # Pas de Playwright ici : ScholarshipsAds expose /llms-full.txt et les
+      # fiches en Markdown, donc un simple GET suffit (aucun navigateur requis).
 
       - name: Run ScholarshipsAds scraper
         working-directory: scraper
-        run: npm run scrape:ads
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::Tentative $attempt"
+            if npm run scrape:ads; then
+              echo "::endgroup::"
+              echo "Scrape réussi à la tentative $attempt."
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Tentative $attempt échouée."
+            [ "$attempt" = "3" ] || sleep 30
+          done
+          echo "::error::Le scrape ScholarshipsAds a échoué après 3 tentatives."
+          exit 1
 
       - name: Check scraped file
         working-directory: scraper
         run: |
           ls -lh data/scholarshipsads-final.json
           wc -c data/scholarshipsads-final.json
+
+      - name: Upload scraped file
+        uses: actions/upload-artifact@v4
+        with:
+          name: scholarshipsads-final
+          path: scraper/data/scholarshipsads-final.json
+          retention-days: 30
 
       - name: Send ScholarshipsAds data to backend
         working-directory: scraper
