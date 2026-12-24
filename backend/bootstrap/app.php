@@ -18,7 +18,7 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         //$middleware->api(throttle: '100,1');
-        $middleware->appendToGroup('api', \Illuminate\Routing\Middleware\ThrottleRequests::class . ':100,1');
+        $middleware->appendToGroup('api', \Illuminate\Routing\Middleware\ThrottleRequests::class . ':300,1');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

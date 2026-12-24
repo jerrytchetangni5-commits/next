@@ -37,6 +37,10 @@ class ScholarshipImporter
 
         $stats['total'] = count($data);
 
+        // Import en masse : on n'invalide le cache public qu'une seule fois à la fin.
+        Scholarship::$withoutCacheBumping = true;
+
+        try {
         foreach ($data as $item){
             try{
                 if (empty($item['link'])){
@@ -80,6 +84,10 @@ class ScholarshipImporter
                     'error' => $e->getMessage()
                 ]);
             }
+        }
+        } finally {
+            Scholarship::$withoutCacheBumping = false;
+            Scholarship::bumpPublicCacheVersion();
         }
 
         return $stats;

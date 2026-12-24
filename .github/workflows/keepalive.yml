@@ -1,0 +1,29 @@
+name: Keep API awake
+
+# L'API tourne sur le plan gratuit de Render : l'instance s'endort après
+# ~15 min d'inactivité et le premier appel suivant met 30 à 60 s.
+# Ce workflow ping l'API toutes les 10 minutes pour garder l'instance éveillée
+# et éviter que le site s'affiche vide (0+ bourses) au premier chargement.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping public endpoints
+        run: |
+          set -e
+          for url in \
+            "https://next-cnb4.onrender.com/up" \
+            "https://next-cnb4.onrender.com/api/statistics"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$url" || true)
+            echo "$url -> HTTP $code"
+          done
