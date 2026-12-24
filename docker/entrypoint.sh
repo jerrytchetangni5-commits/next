@@ -24,6 +24,10 @@ php artisan db:seed --class=CvTemplateSeeder --force || true
 
 php artisan config:cache
 php artisan route:cache
+php artisan view:cache
+
+# Préchauffe le cache des bourses pour que la 1re visite soit instantanée.
+php artisan scholarships:warm-cache || true
 
 
 exec supervisord -c /etc/supervisord.conf
