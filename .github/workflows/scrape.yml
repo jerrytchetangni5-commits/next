@@ -2,7 +2,8 @@ name: Scrape scholarships
 
 on:
   schedule:
-    - cron: '0 2 * * 5'
+    - cron: '0 2 * * 5'   # vendredi 02:00 UTC
+    - cron: '0 3 * * 6'   # samedi 03:00 UTC — rattrapage si le vendredi a échoué
   workflow_dispatch:
 
 jobs:
@@ -89,7 +90,33 @@ jobs:
 
       - name: Run ScholyHub scraper
         working-directory: scraper
-        run: npm run scrape:hub
+        run: |
+          # Le listing ScholyHub est derrière Cloudflare : depuis les IP des
+          # runners GitHub, le premier appel est parfois bloqué. On retente, et
+          # en dernier recours on passe par un Chromium fenêtré (Xvfb), que
+          # Cloudflare détecte beaucoup moins qu'un headless.
+          for attempt in 1 2; do
+            echo "::group::Tentative $attempt (HTTP + secours navigateur)"
+            if npm run scrape:hub; then
+              echo "::endgroup::"
+              echo "Scrape réussi à la tentative $attempt."
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Tentative $attempt échouée, nouvelle chance dans 45 s."
+            sleep 45
+          done
+
+          echo "::group::Tentative 3 (Chromium fenêtré via Xvfb)"
+          if xvfb-run -a --server-args="-screen 0 1366x900x24" \
+               env SCRAPER_HEADLESS=false npm run scrape:hub; then
+            echo "::endgroup::"
+            echo "Scrape réussi en mode fenêtré."
+            exit 0
+          fi
+          echo "::endgroup::"
+          echo "::error::Le scrape ScholyHub a échoué après 3 tentatives."
+          exit 1
 
       - name: Send ScholyHub data to backend
         run: |
