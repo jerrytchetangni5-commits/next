@@ -130,21 +130,50 @@ jobs:
           }
           if (!process.env.CRON_SECRET) throw new Error('CRON_SECRET is not configured.');
 
-          console.log(`Sending ${data.length} new or modified ScholyHub scholarships`);
-          fetch('https://next-cnb4.onrender.com/api/cron/sync-scholarships', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'GitHub-Actions-Scraper/1.0',
-              'X-Cron-Secret': process.env.CRON_SECRET
-            },
-            body: JSON.stringify({ scholarships: data })
-          }).then(async (r) => {
-            const text = await r.text();
-            console.log('Status:', r.status);
-            console.log('Response:', text.substring(0, 500));
-            if (!r.ok) throw new Error(`Backend returned HTTP ${r.status}`);
-          }).catch((error) => {
+          // Import synchrone côté Laravel : on découpe en lots de 40 pour
+          // rester sous le timeout nginx de Render (sinon 504 Gateway Time-out
+          // quand le delta est gros, par ex. au premier passage).
+          const BATCH_SIZE = 40;
+          const endpoint = 'https://next-cnb4.onrender.com/api/cron/sync-scholarships';
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          console.log(`Sending ${data.length} new or modified ScholyHub scholarships in batches of ${BATCH_SIZE}`);
+
+          (async () => {
+            for (let i = 0; i < data.length; i += BATCH_SIZE) {
+              const batch = data.slice(i, i + BATCH_SIZE);
+              let lastError = null;
+
+              for (let attempt = 1; attempt <= 3; attempt += 1) {
+                try {
+                  const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'User-Agent': 'GitHub-Actions-Scraper/1.0',
+                      'X-Cron-Secret': process.env.CRON_SECRET
+                    },
+                    body: JSON.stringify({ scholarships: batch })
+                  });
+
+                  const text = await response.text();
+                  console.log(`[${i}-${i + batch.length - 1}] Status: ${response.status} — ${text.substring(0, 200)}`);
+                  if (response.ok) { lastError = null; break; }
+                  lastError = new Error(`Backend returned HTTP ${response.status}`);
+                } catch (error) {
+                  lastError = error;
+                }
+
+                console.warn(`  ↳ lot ${i}: essai ${attempt} échoué (${lastError.message}), nouvelle tentative…`);
+                await sleep(20_000);
+              }
+
+              if (lastError) throw lastError;
+              await sleep(2_000);
+            }
+
+            console.log('Tous les lots ont été envoyés.');
+          })().catch((error) => {
             console.error(error);
             process.exitCode = 1;
           });
@@ -209,24 +238,57 @@ jobs:
       - name: Send ScholarshipsAds data to backend
         working-directory: scraper
         run: |
-          node -e "
+          # L'import est synchrone côté Laravel : envoyer les ~291 bourses d'un
+          # coup dépasse le timeout nginx de Render (504 Gateway Time-out).
+          # On découpe donc en lots de 40, avec une petite pause entre chaque.
+          node - <<'NODE'
           const fs = require('fs');
+
           const data = JSON.parse(fs.readFileSync('data/scholarshipsads-final.json', 'utf-8'));
-          console.log('Sending', data.length, 'scholarships from ScholarshipsAds');
-          fetch('https://next-cnb4.onrender.com/api/cron/sync-scholarships', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'GitHub-Actions-Scraper/1.0',
-              'X-Cron-Secret': process.env.CRON_SECRET
-            },
-            body: JSON.stringify({ scholarships: data })
-          }).then(async r => {
-            const text = await r.text();
-            console.log('Status:', r.status);
-            console.log('Response:', text.substring(0, 500));
-            if (!r.ok) process.exit(1);
-          }).catch(e => { console.error(e); process.exit(1); });
-          "
+          if (!Array.isArray(data)) throw new Error('Scraper output must be an array.');
+          if (!process.env.CRON_SECRET) throw new Error('CRON_SECRET is not configured.');
+
+          const BATCH_SIZE = 40;
+          const endpoint = 'https://next-cnb4.onrender.com/api/cron/sync-scholarships';
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          console.log(`Sending ${data.length} scholarships from ScholarshipsAds in batches of ${BATCH_SIZE}`);
+
+          (async () => {
+            for (let i = 0; i < data.length; i += BATCH_SIZE) {
+              const batch = data.slice(i, i + BATCH_SIZE);
+              let lastError = null;
+
+              for (let attempt = 1; attempt <= 3; attempt += 1) {
+                try {
+                  const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'User-Agent': 'GitHub-Actions-Scraper/1.0',
+                      'X-Cron-Secret': process.env.CRON_SECRET
+                    },
+                    body: JSON.stringify({ scholarships: batch })
+                  });
+
+                  const text = await response.text();
+                  console.log(`[${i}-${i + batch.length - 1}] Status: ${response.status} — ${text.substring(0, 200)}`);
+                  if (response.ok) { lastError = null; break; }
+                  lastError = new Error(`Backend returned HTTP ${response.status}`);
+                } catch (error) {
+                  lastError = error;
+                }
+
+                console.warn(`  ↳ lot ${i}: essai ${attempt} échoué (${lastError.message}), nouvelle tentative…`);
+                await sleep(20_000);
+              }
+
+              if (lastError) throw lastError;
+              await sleep(2_000);
+            }
+
+            console.log('Tous les lots ont été envoyés.');
+          })().catch((error) => { console.error(error); process.exitCode = 1; });
+          NODE
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
