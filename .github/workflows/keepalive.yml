@@ -2,8 +2,13 @@ name: Keep API awake
 
 # L'API tourne sur le plan gratuit de Render : l'instance s'endort après
 # ~15 min d'inactivité et le premier appel suivant met 30 à 60 s.
-# Ce workflow ping l'API toutes les 10 minutes pour garder l'instance éveillée
-# et éviter que le site s'affiche vide (0+ bourses) au premier chargement.
+# Ce workflow réveille l'API régulièrement pour éviter que le site s'affiche
+# vide (0+ bourses) au premier chargement.
+#
+# Attention : GitHub bride les crons fréquents (un */10 sur un dépôt peu actif
+# n'est déclenché que toutes les ~4 h). Chaque ping tombe donc souvent sur une
+# instance endormie : il faut un timeout large (120 s) et plusieurs tentatives,
+# sinon le run échoue alors que l'API va très bien.
 
 on:
   schedule:
@@ -19,23 +24,32 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Ping public endpoints
         run: |
-          failed=0
-          for url in \
-            "https://next-cnb4.onrender.com/up" \
-            "https://next-cnb4.onrender.com/api/statistics"; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 "$url" || echo "000")
-            echo "$url -> HTTP $code"
-            case "$code" in
-              2*) ;;
-              *) failed=1 ;;
-            esac
-          done
+          set -u
 
-          if [ "$failed" = "1" ]; then
-            echo "::error::L'API ne répond pas correctement."
+          ping_url() {
+            local url="$1" max_time="$2" attempts="${3:-3}" code="000"
+            for i in $(seq 1 "$attempts"); do
+              code=$(curl -s -o /dev/null -w "%{http_code}" --max-time "$max_time" "$url" || echo "000")
+              echo "$url -> tentative $i : HTTP $code"
+              case "$code" in
+                2*) return 0 ;;
+              esac
+              sleep 15
+            done
+            return 1
+          }
+
+          # /up réveille l'instance : on laisse jusqu'à 120 s (cold start Render)
+          if ! ping_url "https://next-cnb4.onrender.com/up" 120 3; then
+            echo "::error::L'API ne répond pas après 3 tentatives."
             exit 1
+          fi
+
+          # L'instance est réveillée : un appel public qui touche la base et le cache
+          if ! ping_url "https://next-cnb4.onrender.com/api/statistics" 60 2; then
+            echo "::warning::/api/statistics n'a pas répondu 2xx (l'API est réveillée mais l'endpoint est en anomalie)."
           fi
